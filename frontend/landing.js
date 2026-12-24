@@ -81,6 +81,7 @@
     const svg = $("desk-ink");
     svg.replaceChildren();
     const lines = linesOf(item.mark);
+    if (!lines.length) return; // the visitor has opened a file, so the example is hidden
     const pen = { signal, width: 5 };
     let from;
     if (lines.length === 1) {

@@ -19,6 +19,9 @@ The same app runs in three places without changes: on Vercel through `index.py`,
 | `app.js` | Uploads, the API key, the conversation, streamed answers, sources, tables and charts. |
 | `landing.js` | The logo, the portfolio notice (once per browser session, through `sessionStorage`) and the two worked examples. |
 | `examples.json` | The examples' questions, answers, queries and figures. They're prepared in advance and labelled that way; a test runs each query on the sample CSV and checks each marked passage against the sample PDF. |
+| `sample-chats.json` | Prepared answers to the sample files' suggested questions, for visitors without a key. Built by `samples/make_sample_chats.py`: the wording is written by hand, while queries and charts run through the same tool code as a live answer and quotes are checked against the PDF. It holds the same events the API streams, so the page plays them through the same code. |
+| `viewer.js` | Opens the cited page of the visitor's PDF with PDF.js, finds the quoted passage in the page's text and marks it with the pen. PDF.js is only downloaded when a source is first opened. |
+| `export.js` | Saves the chat as one HTML file: charts become pictures, tables are opened (50 rows each at most), and the file has its own policy against loading anything. |
 | `ink.js` | The pen. It slides a flat nib held at a fixed angle along a path and fills the area it sweeps, one parallelogram per step, so lines go thick and thin the way a quill's do. The logo, circles, underlines, connector lines and the bars in the sales example all use it. |
 | `styles.css` | Light and dark themes from one set of variables. The chart colours were checked for colour-blind separation in both. |
 | `vendor/`, `fonts/` | Pinned copies of marked, DOMPurify and Chart.js, and the Grenze and Alegreya Sans fonts. Nothing loads from a CDN. |
@@ -64,7 +67,7 @@ For a PDF the flow is the same, but the document itself goes to the model with e
 3. **Runs each tool call** through `_run_tool()`, which is shared. Input is validated with Pydantic and checked against the real columns. A bad spec becomes an error result that goes back to the model, which fixes the query and tries again.
 4. **Adds the results** through the provider's `_tool_messages()` and goes round again, up to `MAX_TOOL_ROUNDS`.
 
-If anything fails, including the browser disconnecting mid-answer, the conversation is cut back to how it was before the question, so the next question starts from a valid history.
+If anything fails, including the browser disconnecting mid-answer, the conversation is cut back to how it was before the question, so the next question starts from a valid history. The Stop button works the same way: it drops the request, keeps the text already shown, and leaves the browser's history as it was.
 
 ### What each provider does differently
 
@@ -116,6 +119,9 @@ There's no database. Everything lives in the request:
 | Provider code | One shared loop, with a small subclass per provider | **Two separate loops:** the tool handling, limits and rollback would drift apart. |
 | Hosting | Vercel Hobby (free, no card), one Python function | **Render:** asks for a card even on the free plan. **Hugging Face Docker Space:** Docker Spaces aren't free on this account. The Dockerfile stays for any container host. |
 | Front end | Plain HTML and JavaScript served by FastAPI | **React:** a single page with one form doesn't need a build step, and serving it from the API keeps it on one origin. |
+| Trying it without a key | Prepared answers for the two samples | **A free server key:** none exists without a card or a limit that strangers would use up. **Presenting them as recorded model output:** they aren't, so they're labelled as prepared. |
+| Showing a source | PDF.js, with the passage found by text | **The browser's own PDF viewer:** can jump to a page but can't mark a passage, and phones support it poorly. |
+| Saved chat format | One HTML file | **Markdown:** loses the charts. **PDF:** needs another library, and the HTML file prints to PDF from any browser. |
 | Libraries and fonts | Copies served from `frontend/` | **A CDN:** a third party could change what runs on a page that holds API keys, and the content security policy would need holes. |
 | Animation | A 100-line pen in `ink.js` | **An animation library:** it would add weight and still not draw a broad-nib stroke. |
 | Tests | Scripted fakes of both SDK clients | **Calling the real APIs in CI:** costs money and needs a key in CI. The fakes stream chunks in the real shapes, so the parsing code is exercised. |
@@ -125,17 +131,20 @@ There's no database. Everything lives in the request:
 - **API tests** (`backend/tests/test_api.py`) drive the whole app through FastAPI's test client with a scripted Claude fake: uploads, tool calls, citations, rollback on errors and disconnects, history validation, key handling and rate limits.
 - **OpenAI tests** (`backend/tests/test_openai.py`) do the same with a scripted OpenAI fake that streams Chat Completions chunks, splitting text and tool arguments into fragments the way the real API does.
 - **Query engine tests** (`backend/tests/test_data_tools.py`) cover filters, grouping, time buckets, aggregations and charts on the sample data.
-- **Browser tests** (`backend/tests/test_browser.py`) run the real page in Chromium at desktop and phone sizes against the Claude fake: the notice, the examples, CSV and PDF answers, a missing key, failed questions and leaving mid-answer. Each one also fails on a script error or sideways scrolling.
+- **Browser tests** (`backend/tests/test_browser.py`) run the real page in Chromium at desktop and phone sizes against the Claude fake: the notice, the examples, CSV and PDF answers, a missing key, failed questions, stopping, leaving mid-answer, the sample chats, the page viewer and saved chats. Each one also fails on a script error or sideways scrolling.
 - **CI** (GitHub Actions) runs ruff, pytest and the browser tests, checks the Vercel entrypoint imports, and builds and smoke-tests the Docker image on every push and pull request. No test calls a real API or needs a key.
 
 ## Known limits
 
 - **No answer-quality check against the real APIs in CI.** The fakes prove the wiring, not how well each model answers. The live demo was checked by hand with Claude; the OpenAI path still needs a manual check with a real key.
-- **OpenAI answers have no clickable citations.** Page references are plain text, and the model can get them wrong.
+- **OpenAI answers have no quoted sources.** Page numbers in the text open that page, but there's no quoted passage to mark, and the model can get them wrong.
 - **The file is uploaded with every question.** That keeps the server stateless but costs bandwidth, and Vercel caps a request at 4.5 MB, so files are limited to 4 MB.
 - **A conversation can't switch providers.** Pasting a key from the other provider starts a new chat.
 - **The rate limit for server keys is per serverless instance,** so it's a soft limit.
 - **Long answers can hit the function time limit** (300 seconds on Vercel Hobby).
+- **Some passages can't be marked.** The viewer matches the quote against the page's text, so scanned pages and passages that cross a page break open without a mark, and it says so.
+- **Some PDFs may show substitute fonts.** PDF.js's extra font and character-map files aren't shipped, so a PDF that doesn't embed its fonts uses the visitor's own, and some Asian-language files may miss characters.
+- **Stopping may not stop the bill at once.** The browser drops the request, but the provider can still charge for what it has generated by then.
 - **Scanned PDFs** depend on the model reading page images; pypdf's text preview will be empty for them.
 
 ## What I'd do next
@@ -144,4 +153,3 @@ There's no database. Everything lives in the request:
 2. **Upload the file once per conversation** with each provider's Files API, so follow-up questions send only the question.
 3. **Add other OpenAI-compatible providers** (for example a local model through Ollama) by pointing the OpenAI client at another base URL.
 4. **Excel files** next to CSV, through Pandas.
-5. **Export a conversation** as Markdown with its tables and charts.

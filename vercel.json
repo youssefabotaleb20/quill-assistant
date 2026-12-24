@@ -3,7 +3,7 @@
   "functions": {
     "index.py": {
       "maxDuration": 300,
-      "excludeFiles": "{backend/tests/**,samples/make_samples.py,Dockerfile,**/__pycache__/**}"
+      "excludeFiles": "{backend/tests/**,samples/*.py,docs/**,Dockerfile,**/__pycache__/**}"
     }
   }
 }

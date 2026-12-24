@@ -2,7 +2,7 @@
 
 Upload a PDF or a CSV, ask questions in plain words, and get answers with page citations, data tables and charts. Built with Python, FastAPI, Pandas, NumPy and the Claude and OpenAI APIs.
 
-**Live demo:** https://quill-assistant-chi.vercel.app (the examples on the start screen need no key; to ask your own questions, bring an Anthropic or OpenAI API key)
+**Live demo:** https://quill-assistant-chi.vercel.app (open a sample file to try it without a key; to ask your own questions, bring an Anthropic or OpenAI API key)
 
 This is a portfolio project, not a commercial service. The live site says so in a notice on the first visit and in the footer.
 
@@ -12,9 +12,12 @@ This is a portfolio project, not a commercial service. The live site says so in 
 - **PDFs:** the model reads the whole document and points to the pages behind each answer (Claude with built-in citations, OpenAI with page references in the text). Ask for a chart and it plots figures taken from the document.
 - **CSVs:** the model never sees the full table and never guesses numbers. It writes structured queries (filters, grouping, time buckets, aggregations) that the server validates and runs on the full dataset with Pandas, then explains the result and draws charts from it.
 
-Try it with the built-in samples: a year of sales for a fictional coffee company and its annual report.
+- **Check the source:** click a page number under an answer to open that page of the PDF with the passage marked in ink.
+- **Stop and save:** stop a long answer part way, or save a chat as one HTML file with its tables and charts.
 
-**Stack:** Python, FastAPI, Pandas, NumPy, pypdf, the Anthropic and OpenAI SDKs; plain HTML, CSS and JavaScript with Chart.js, marked and DOMPurify; pytest and Playwright; Vercel.
+Try it with the built-in samples: a year of sales for a fictional coffee company and its annual report. Their suggested questions have prepared answers, so they work without an API key. The wording was written by hand and is labelled that way; the figures, charts and quotes come from the sample files.
+
+**Stack:** Python, FastAPI, Pandas, NumPy, pypdf, the Anthropic and OpenAI SDKs; plain HTML, CSS and JavaScript with Chart.js, PDF.js, marked and DOMPurify; pytest and Playwright; Vercel.
 
 ## How it works
 
@@ -78,6 +81,8 @@ pip install playwright==1.66.1 && playwright install chromium
 pytest -q tests/test_browser.py
 ```
 
+After changing the samples or the prepared answers, rebuild them with `python samples/make_samples.py` and `python samples/make_sample_chats.py`. A test fails if the prepared answers are out of date.
+
 ## Configuration
 
 All settings are environment variables; see [`.env.example`](.env.example) and [`backend/app/config.py`](backend/app/config.py).
@@ -118,9 +123,11 @@ docs/             ARCHITECTURE.md, start screen image
 frontend/         static site, no build step
   app.js          uploads, chat, streamed answers, tables and charts
   landing.js      portfolio notice and the worked examples (their content is in examples.json)
+  viewer.js       opens a PDF page and marks the cited passage
+  export.js       saves a chat as one HTML file
   ink.js          the pen: draws strokes with a flat nib
   fonts/ vendor/  self-hosted fonts and libraries, listed in THIRD_PARTY.txt
-samples/          demo CSV and PDF, plus the script that generates them
+samples/          demo CSV and PDF, plus the scripts that generate them and their prepared answers
 index.py          Vercel entrypoint (exposes the FastAPI app)
 vercel.json       Vercel function settings
 Dockerfile        container image (API + front end), for other hosts

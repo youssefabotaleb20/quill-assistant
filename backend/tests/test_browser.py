@@ -84,6 +84,7 @@ def page(browser, site, request):
 
 def open_sample(page, name: str = "sample sales data", key: str = "sk-ant-test-1234") -> None:
     page.get_by_role("button", name=name).click()
+    page.get_by_role("button", name="Add a key").click()
     page.get_by_label("Add an API key to start asking").fill(key)
     page.get_by_role("button", name="Save key").click()
 
@@ -118,7 +119,7 @@ def test_csv_question_shows_text_table_and_chart(page, site):
         ([text("**Cairo** leads. ![x](https://evil.example/leak.png)")], "end_turn"),
     )
     open_sample(page)
-    page.get_by_role("button", name="Which region brings in the most revenue?").click()
+    page.locator("#messages").get_by_role("button", name="Which region brings in the most revenue?").click()
     answer = page.locator(".answer")
     expect(answer.locator("strong")).to_have_text("Cairo")
     expect(answer.locator("p")).to_have_count(2)  # text before and after the tool call stays apart
@@ -146,6 +147,109 @@ def test_question_waits_while_a_key_is_missing(page):
     expect(page.get_by_label("Your question")).to_have_value("How many orders?")
 
 
+def test_opening_a_file_while_the_example_plays(page):
+    page.emulate_media(reduced_motion="no-preference")
+    page.reload()
+    page.get_by_role("button", name="sample annual report").click()
+    expect(page.get_by_role("heading", name="What do you want to know?")).to_be_visible()
+    page.wait_for_timeout(1500)  # the page fixture fails on any script error
+
+
+def test_samples_answer_without_a_key(page, site):
+    before = len(site.claude.messages.requests)
+    page.get_by_role("button", name="sample sales data").click()
+    page.locator("#messages").get_by_role("button", name="Which region brings in the most revenue?").click()
+    expect(page.locator(".prepared")).to_contain_text("Prepared answer")
+    expect(page.locator(".answer strong").first).to_have_text("Cairo")
+    expect(page.get_by_role("img", name="Chart: Revenue by region, 2025")).to_be_visible()
+    more = page.locator(".more-questions button")
+    expect(more).to_have_count(3)
+    more.first.click()
+    expect(page.locator(".entry")).to_have_count(2)
+    expect(more).to_have_count(2)
+    assert len(site.claude.messages.requests) == before
+    # A key starts a real conversation, so the prepared one is cleared away.
+    page.get_by_role("button", name="Add a key").click()
+    page.get_by_label("Add an API key to start asking").fill("sk-ant-test-1234")
+    page.get_by_role("button", name="Save key").click()
+    expect(page.locator(".entry")).to_have_count(0)
+
+
+def test_source_opens_the_page_with_the_passage_marked(page):
+    page.get_by_role("button", name="sample annual report").click()
+    page.get_by_role("button", name="What are the main risks?").click()
+    page.get_by_role("region", name="Sources").get_by_role("button", name="Page 2").first.click()
+    viewer = page.get_by_role("dialog", name="Page 2 of 2")
+    expect(viewer.get_by_role("img", name=re.compile("Page 2.*Operations"))).to_be_visible()
+    expect(page.locator("#viewer-ink path")).not_to_have_count(0)
+    expect(page.locator("#viewer-note")).to_be_empty()
+    page.get_by_role("button", name="Previous").click()
+    expect(page.get_by_role("heading", name="Page 1 of 2")).to_be_visible()
+    expect(page.locator("#viewer-ink path")).to_have_count(0)
+    page.get_by_role("button", name="Close").click()
+    expect(page.locator("#viewer")).to_be_hidden()
+
+
+def test_every_prepared_quote_can_be_marked(page):
+    page.get_by_role("button", name="sample annual report").click()
+    chats = page.evaluate("fetch('sample-chats.json').then((r) => r.json())")
+    quotes = {(e["pages"][0], e["quote"]) for events in chats["report"].values() for e in events if "quote" in e}
+    for number, quote in quotes:
+        page.evaluate("([n, q]) => Viewer.open(state.file, [n, n], q)", [number, quote])
+        expect(page.locator("#viewer-ink path")).not_to_have_count(0)
+        expect(page.locator("#viewer-note")).to_be_empty()
+
+
+def test_page_numbers_in_the_text_open_the_page(page, site):
+    site.script(([text("Coffee prices rose (p. 2), see also (p. 40).")], "end_turn"))
+    open_sample(page, "sample annual report")
+    page.get_by_role("button", name="What are the main risks?").click()
+    page.get_by_role("button", name="p. 2", exact=True).click()
+    expect(page.get_by_role("heading", name="Page 2 of 2")).to_be_visible()
+    page.get_by_role("button", name="Close").click()
+    page.get_by_role("button", name="p. 40", exact=True).click()
+    expect(page.locator("#viewer-note")).to_contain_text("only has 2")
+
+
+def test_stop_keeps_the_question_out_of_the_conversation(page, site):
+    release = threading.Event()
+    stream = site.claude.messages.stream
+
+    def held(**params):
+        release.wait(10)
+        return stream(**params)
+
+    site.claude.messages.stream = held
+    site.script(([text("Late.")], "end_turn"), ([text("Second answer.")], "end_turn"))
+    try:
+        open_sample(page)
+        page.get_by_label("Your question").fill("First question")
+        page.get_by_role("button", name="Ask", exact=True).click()
+        page.get_by_role("button", name="Stop", exact=True).click()
+        expect(page.locator(".stopped-note")).to_be_visible()
+        expect(page.locator(".working-line")).to_have_count(0)
+        release.set()
+        page.wait_for_timeout(300)
+        page.get_by_label("Your question").fill("Second question")
+        page.get_by_role("button", name="Ask", exact=True).click()
+        expect(page.locator(".answer").last).to_contain_text("answer")
+        assert "First question" not in str(site.claude.messages.requests[-1]["messages"])
+    finally:
+        release.set()
+        site.claude.messages.stream = stream
+
+
+def test_saved_chat_is_one_self_contained_file(page, tmp_path):
+    page.get_by_role("button", name="sample sales data").click()
+    page.locator("#messages").get_by_role("button", name="Which region brings in the most revenue?").click()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Save this chat").click()
+    assert download.value.suggested_filename == "quill-brightline-sales-2025.html"
+    saved = download.value.path().read_text(encoding="utf-8")
+    assert 'src="data:image/png;base64,' in saved and "89,597.31" in saved and "Prepared answer" in saved
+    assert "<button" not in saved and "<script" not in saved and "<canvas" not in saved
+
+
 def test_failed_question_goes_back_in_the_box(page, site):
     site.script(([text("")], "refusal"))
     open_sample(page)
@@ -167,7 +271,7 @@ def test_leaving_mid_answer_starts_clean(page, site):
     site.claude.messages.stream = held
     try:
         open_sample(page)
-        page.get_by_role("button", name="Which region brings in the most revenue?").click()
+        page.locator("#messages").get_by_role("button", name="Which region brings in the most revenue?").click()
         expect(page.locator(".working-line")).to_be_visible()
         page.get_by_role("button", name="New chat").click()
         expect(page.locator(".entry")).to_have_count(0)

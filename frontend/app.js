@@ -2,25 +2,9 @@
 
 const API = (window.APP_CONFIG && window.APP_CONFIG.apiBase || "").replace(/\/$/, "");
 
-// Questions the sample files are known to answer.
-const SAMPLE_QUESTIONS = {
-  "brightline-sales-2025.csv": [
-    "Which region brings in the most revenue?",
-    "Chart monthly revenue over the year",
-    "How does average order value differ by channel?",
-    "Is there a relationship between units and revenue?",
-  ],
-  "brightline-annual-report-2025.pdf": [
-    "Summarize this report in five bullet points",
-    "What are the main risks?",
-    "Chart revenue by quarter",
-    "What are the plans for next year?",
-  ],
-};
-
-// For anyone's own file, build the questions from what's in it.
+// The sample files come with questions they're known to answer. For anyone's own file, build them from what's in it.
 function suggestedQuestions(doc) {
-  if (SAMPLE_QUESTIONS[doc.filename]) return SAMPLE_QUESTIONS[doc.filename];
+  if (state.sample) return Object.keys(state.sample);
   if (doc.kind === "pdf") {
     return ["Summarize this document in five bullet points", "What are the key dates and numbers?", "What should a reader do after this?"];
   }
@@ -37,7 +21,7 @@ function suggestedQuestions(doc) {
 const $ = (id) => document.getElementById(id);
 // The server keeps nothing between requests: the browser holds the file and
 // the conversation, and sends both with each question.
-const state = { doc: null, file: null, history: [], busy: false, uploading: false, keyRequired: false, request: null };
+const state = { doc: null, file: null, history: [], busy: false, uploading: false, keyRequired: false, request: null, sample: null };
 const KEY_STORE = "quill.apiKey";
 
 function getKey() {
@@ -60,15 +44,18 @@ const KEY_HEADERS = { anthropic: "X-Anthropic-Key", openai: "X-OpenAI-Key" };
 function refreshKeyPanel(editing = false) {
   const key = getKey();
   const provider = key ? providerOf(key) : null;
-  $("key-panel").hidden = !state.keyRequired || (!!key && !editing);
+  // On a sample file there are answers to read without a key, so the form waits until it's asked for.
+  $("key-panel").hidden = !state.keyRequired || ((!!key || !!state.sample) && !editing);
   $("key-status").textContent = "";
   $("api-key").value = "";
   const model = state.keyRequired ? key && state.models?.[provider] : state.serverModel;
-  $("using").hidden = !model || !$("key-panel").hidden;
-  $("using-text").textContent = !model ? "" : key
+  const prepared = state.keyRequired && !key && !!state.sample;
+  $("using").hidden = !$("key-panel").hidden;
+  $("using-text").textContent = prepared ? "The suggested questions have prepared answers. To ask your own, add an API key." : !model ? "" : key
     ? `Answering with ${model}, using your ${PROVIDER_NAMES[provider]} key ending ${key.slice(-4)}.`
     : `Answering with ${model}.`;
   $("key-change").hidden = !state.keyRequired;
+  $("key-change").textContent = key ? "Change key" : "Add a key";
 }
 
 // ---------------------------------------------------------------- helpers
@@ -136,7 +123,7 @@ function setUploadStatus(text, isError = false) {
   s.classList.toggle("error", isError);
 }
 
-async function uploadFile(file) {
+async function uploadFile(file, sample = null) {
   if (!file || state.uploading) return;
   if (state.maxBytes && file.size > state.maxBytes) {
     setUploadStatus(`That file is larger than ${state.maxBytes / 1024 / 1024} MB.`, true);
@@ -148,7 +135,7 @@ async function uploadFile(file) {
   const form = new FormData();
   form.append("file", file);
   try {
-    openDocument(await api("/api/documents", { method: "POST", body: form }), file);
+    openDocument(await api("/api/documents", { method: "POST", body: form }), file, sample);
     setUploadStatus("");
   } catch (err) {
     setUploadStatus(err instanceof TypeError ? "Couldn't reach the server. Check your connection and try again." : err.message, true);
@@ -163,11 +150,13 @@ async function loadSample(name) {
   document.querySelectorAll("[data-sample]").forEach((b) => (b.disabled = true));
   setUploadStatus("Loading the sample…");
   try {
+    // Without the prepared answers a sample still opens; it just needs a key.
+    const prepared = fetch("sample-chats.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
     const res = await fetch(`${API}/api/samples/${name}`);
     if (!res.ok) throw new Error("Couldn't load the sample.");
     const fileName = decodeURIComponent((res.headers.get("content-disposition") || "").split("filename=")[1] || name).replace(/"/g, "");
     const file = new File([await res.blob()], fileName, { type: res.headers.get("content-type") || "" });
-    await uploadFile(file);
+    await uploadFile(file, (await prepared)[name]);
   } catch (err) {
     setUploadStatus(err.message, true);
   } finally {
@@ -182,16 +171,19 @@ function switchScreen(update) {
   return Promise.resolve();
 }
 
-function stopAnswering() {
+// Leaving the conversation: whatever is being answered no longer has a place to go.
+function dropRequest() {
   state.request?.abort();
   state.request = null;
   setBusy(false);
 }
 
 function showStart() {
-  stopAnswering();
+  dropRequest();
+  Viewer.close();
   state.doc = null;
   state.file = null;
+  state.sample = null;
   state.history = [];
   switchScreen(() => {
     clearMessages();
@@ -204,8 +196,9 @@ function showStart() {
 
 // ---------------------------------------------------------------- workspace
 
-function openDocument(doc, file) {
+function openDocument(doc, file, sample) {
   state.doc = doc;
+  state.sample = sample || null;
   state.file = file;
   state.history = [];
 
@@ -256,13 +249,17 @@ function clearMessages() {
 
 function resetMessages() {
   clearMessages();
+  $("save-chat").hidden = true;
   $("messages").append(el("div", { class: "empty-chat" },
-    el("h2", { text: "What do you want to know?" }),
-    el("div", { class: "suggestions" }, ...suggestedQuestions(state.doc).map((q) => {
-      const b = el("button", { type: "button", text: q });
-      b.addEventListener("click", () => ask(q));
-      return b;
-    }))));
+    el("h2", { text: "What do you want to know?" }), questionButtons(suggestedQuestions(state.doc))));
+}
+
+function questionButtons(questions) {
+  return el("div", { class: "suggestions" }, ...questions.map((q) => {
+    const b = el("button", { type: "button", text: q });
+    b.addEventListener("click", () => ask(q));
+    return b;
+  }));
 }
 
 // Follow the answer as it streams, unless the reader has scrolled up.
@@ -275,7 +272,8 @@ function scrollToEnd() {
 
 function setBusy(busy) {
   state.busy = busy;
-  $("send").disabled = busy;
+  $("send").textContent = busy ? "Stop" : "Ask";
+  $("send").classList.toggle("stop", busy);
   $("messages").setAttribute("aria-busy", String(busy));
 }
 
@@ -289,8 +287,9 @@ async function ask(question) {
     showNote(`Keep questions under ${state.maxQuestion.toLocaleString()} characters. This one has ${question.length.toLocaleString()}.`);
     return;
   }
-  if (state.keyRequired && !getKey()) {
-    refreshKeyPanel();
+  const prepared = state.keyRequired && !getKey() ? state.sample?.[question] : null;
+  if (state.keyRequired && !getKey() && !prepared) {
+    refreshKeyPanel(true);
     $("question").value = question;
     autosize();
     $("key-status").textContent = "Add your API key first. Your question is waiting in the box.";
@@ -299,9 +298,9 @@ async function ask(question) {
   }
   $("question").value = "";
   autosize();
-  $("messages").querySelectorAll(".empty-chat, .passing").forEach((n) => n.remove());
+  $("messages").querySelectorAll(".empty-chat, .passing, .more-questions").forEach((n) => n.remove());
 
-  const view = new AnswerView(question);
+  const view = new AnswerView(question, !!prepared);
   $("messages").append(view.root);
   following = true;
   scrollToEnd();
@@ -311,6 +310,10 @@ async function ask(question) {
   state.request = request;
 
   try {
+    if (prepared) {
+      await playPrepared(prepared, view, request.signal);
+      return;
+    }
     const form = new FormData();
     form.append("file", state.file);
     form.append("question", question);
@@ -337,16 +340,59 @@ async function ask(question) {
     if (!request.signal.aborted) view.error("Lost the connection to the server. Please try again.");
   } finally {
     // Leaving for a new chat or another file aborts the request; there's nothing left to finish.
-    if (!request.signal.aborted) {
+    const stopped = request.signal.reason === STOPPED;
+    if (!request.signal.aborted || stopped) {
       setBusy(false);
       state.request = null;
+      if (stopped) view.stopped();
       view.finish();
-      $("announcer").textContent = view.errored ? "" : `Answer: ${view.answer.textContent}`;
+      $("save-chat").hidden = false;
+      if (prepared) offerMore();
+      $("announcer").textContent = view.errored ? "" : stopped ? "Stopped." : `Answer: ${view.answer.textContent}`;
       if (view.errored && !$("question").value) { $("question").value = question; autosize(); }
       if (!$("key-panel").hidden) $("api-key").focus();
       else if (!matchMedia("(pointer: coarse)").matches) $("question").focus();
     }
   }
+}
+
+const STOPPED = "stopped by the reader";
+
+// Stop button: keep what's been written so far. The server drops the unfinished turn, so the history stays as it was.
+function stopAnswer() {
+  state.request?.abort(STOPPED);
+}
+
+// A prepared answer arrives as the same events as a live one, at a readable pace.
+async function playPrepared(events, view, signal) {
+  const pause = (ms) => new Promise((done) => {
+    const timer = setTimeout(done, Ink.reduced() ? 0 : ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
+  });
+  await pause(900);
+  for (const event of events) {
+    if (event.type === "text") {
+      for (const word of event.text.split(/(?<= )/)) {
+        if (signal.aborted) return;
+        view.handle({ type: "text", text: word });
+        await pause(28);
+      }
+    } else {
+      if (signal.aborted) return;
+      view.handle(event);
+      if (event.type !== "citation") await pause(700);
+    }
+  }
+  if (!signal.aborted) view.handle({ type: "done" });
+}
+
+// After a prepared answer, offer the ones that haven't been read yet.
+function offerMore() {
+  const asked = [...$("messages").querySelectorAll(".asked")].map((n) => n.textContent);
+  const left = Object.keys(state.sample || {}).filter((q) => !asked.includes(q));
+  if (!left.length) return;
+  $("messages").append(el("div", { class: "more-questions" }, el("h3", { text: "Ask something else" }), questionButtons(left)));
+  scrollToEnd();
 }
 
 function showNote(message) {
@@ -378,14 +424,15 @@ async function readEvents(body, onEvent) {
 }
 
 class AnswerView {
-  constructor(question) {
+  constructor(question, prepared = false) {
     this.text = "";
     this.sources = [];
     this.queries = 0;
     this.answer = el("div", { class: "answer" });
     this.extras = el("div", { class: "extras" });
     this.status = el("p", { class: "working-line" }, scribble(), el("span", { text: state.doc.kind === "pdf" ? "Reading the document" : "Looking at the columns" }));
-    this.root = el("article", { class: "entry" }, el("h2", { class: "asked", text: question }), this.answer, this.extras, this.status);
+    this.root = el("article", { class: "entry" }, el("h2", { class: "asked", text: question }),
+      prepared ? el("p", { class: "prepared", text: "Prepared answer, written in advance from this file." }) : null, this.answer, this.extras, this.status);
   }
 
   say(text) {
@@ -444,6 +491,10 @@ class AnswerView {
     this.sources.push({ key, quote, pages: c.pages });
   }
 
+  stopped() {
+    this.extras.append(el("p", { class: "stopped-note", text: "You stopped this answer. The next question won't build on it." }));
+  }
+
   error(message) {
     this.errored = true;
     this.extras.append(el("p", { class: "error-note", role: "alert", text: message }));
@@ -452,8 +503,10 @@ class AnswerView {
   finish() {
     this.finished = true;
     this.status.remove();
-    if (this.text.trim()) renderMarkdown(this.answer, this.text);
-    else this.answer.remove();
+    if (this.text.trim()) {
+      renderMarkdown(this.answer, this.text);
+      if (state.doc.kind === "pdf") linkPages(this.answer);
+    } else this.answer.remove();
     if (this.sources.length) this.root.append(sourceList(this.sources));
     if (this.usage) this.root.append(this.usage);
     if (!this.extras.childElementCount) this.extras.remove();
@@ -474,6 +527,30 @@ function scribble() {
   return svg;
 }
 
+// OpenAI points at pages in the text, like (p. 3) or (pp. 3-4). Make those open the page too.
+function linkPages(node) {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const found = [];
+  while (walker.nextNode()) {
+    if (/\bpp?\. ?\d/.test(walker.currentNode.data) && !walker.currentNode.parentElement.closest("a, code")) found.push(walker.currentNode);
+  }
+  for (const textNode of found) {
+    const parts = textNode.data.split(/(\bpp?\. ?\d+(?: ?[-–] ?\d+)?)/);
+    textNode.replaceWith(...parts.map((part, i) => {
+      if (i % 2 === 0) return part;
+      const [first, last = first] = part.match(/\d+/g).map(Number);
+      return first >= 1 ? pageButton([first, Math.max(first, last)], "", part) : part;
+    }));
+  }
+}
+
+function pageButton(pages, quote, text) {
+  const { file } = state;
+  const button = el("button", { class: "source-page link", type: "button", title: "Open this page", text });
+  button.addEventListener("click", () => Viewer.open(file, pages, quote));
+  return button;
+}
+
 function pageLabel(pages) {
   if (!pages) return "";
   return pages[0] === pages[1] ? `Page ${pages[0]}` : `Pages ${pages[0]} to ${pages[1]}`;
@@ -481,7 +558,7 @@ function pageLabel(pages) {
 
 function sourceList(sources) {
   const list = el("ul", {}, ...sources.map((s) =>
-    el("li", {}, s.pages && el("span", { class: "source-page", text: pageLabel(s.pages) }), el("q", { text: s.quote }))));
+    el("li", {}, s.pages && pageButton(s.pages, s.quote, pageLabel(s.pages)), el("q", { text: s.quote }))));
   const section = el("section", { class: "sources", "aria-label": "Sources" }, el("h3", { text: "Where this comes from" }), list);
   // Once it's on the page, the pen underlines each page number.
   requestAnimationFrame(() => {
@@ -519,8 +596,8 @@ function tableNode(columns, rows) {
     el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
 }
 
-function cssVar(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function cssVar(name, node = document.documentElement) {
+  return getComputedStyle(node).getPropertyValue(name).trim();
 }
 
 const charts = new Map(); // canvas -> Chart, so they can be freed and recoloured
@@ -543,13 +620,27 @@ function chartFigures(spec) {
     spec.labels.map((l, i) => [l, ...spec.datasets.map((d) => d.data[i])]));
 }
 
-function drawChart(canvas, spec, animate) {
+// The chart as a picture in the light colours, for a saved chat.
+function chartImage(original) {
+  const box = el("div", { class: "always-light offscreen" });
+  const canvas = el("canvas");
+  box.append(canvas);
+  document.body.append(box);
+  drawChart(canvas, original.chartSpec, false, 2);
+  const url = canvas.toDataURL("image/png");
+  charts.get(canvas)?.destroy();
+  charts.delete(canvas);
+  box.remove();
+  return url;
+}
+
+function drawChart(canvas, spec, animate, density) {
   if (!canvas.isConnected) return;
   canvas.chartSpec = spec;
   charts.get(canvas)?.destroy();
-  const palette = [1, 2, 3, 4, 5, 6].map((i) => cssVar(`--chart-${i}`));
-  const text = cssVar("--muted");
-  const surface = cssVar("--sheet");
+  const palette = [1, 2, 3, 4, 5, 6].map((i) => cssVar(`--chart-${i}`, canvas));
+  const text = cssVar("--muted", canvas);
+  const surface = cssVar("--sheet", canvas);
   const pie = spec.type === "pie";
   const line = spec.type === "line";
   Chart.defaults.font.family = '"Alegreya Sans", sans-serif';
@@ -572,8 +663,8 @@ function drawChart(canvas, spec, animate) {
   });
 
   const axis = (title, grid) => ({
-    grid: { display: grid, color: cssVar("--rule") },
-    border: { display: !grid, color: cssVar("--line") },
+    grid: { display: grid, color: cssVar("--rule", canvas) },
+    border: { display: !grid, color: cssVar("--line", canvas) },
     ticks: { color: text, maxRotation: 45, autoSkip: !(spec.type === "bar" && spec.labels.length <= 8), autoSkipPadding: 12 },
     title: { display: !!title, text: title ? label(title) : "", color: text },
   });
@@ -583,6 +674,7 @@ function drawChart(canvas, spec, animate) {
     data: { labels: spec.labels, datasets },
     options: {
       responsive: true,
+      ...(density && { devicePixelRatio: density }),
       maintainAspectRatio: false,
       interaction: line ? { mode: "index", intersect: false } : { mode: "nearest", intersect: true },
       // Bars and points arrive left to right, as if someone were drawing them.
@@ -632,7 +724,13 @@ function init() {
     const m = $("messages");
     following = m.scrollHeight - m.scrollTop - m.clientHeight < 60;
   });
-  $("ask-form").addEventListener("submit", (e) => { e.preventDefault(); ask($("question").value); });
+  $("ask-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (state.busy) stopAnswer();
+    else ask($("question").value);
+  });
+  $("save-chat").addEventListener("click", () => ChatExport.save(state.doc, $("messages").querySelectorAll(".entry"), chartImage));
+  Viewer.init();
   $("question").addEventListener("input", autosize);
   $("key-change").addEventListener("click", () => { refreshKeyPanel(true); $("api-key").focus(); });
   $("key-panel").addEventListener("submit", (e) => {
@@ -642,7 +740,8 @@ function init() {
     if (!value.startsWith("sk-")) { $("key-status").textContent = "Anthropic keys start with sk-ant- and OpenAI keys with sk-."; return; }
     // Each provider keeps a conversation in its own format, so switching provider starts a new chat.
     const switched = state.provider && state.provider !== providerOf(value) && (state.history.length || state.busy);
-    if (switched) newChat();
+    // Prepared answers aren't part of a conversation the model can continue, so a first key starts one afresh.
+    if (switched || (!getKey() && $("messages").querySelector(".prepared"))) newChat();
     setKey(value);
     state.provider = providerOf(value);
     refreshKeyPanel();
@@ -674,7 +773,7 @@ function init() {
 
 function newChat() {
   if (!state.doc) return;
-  stopAnswering();
+  dropRequest();
   state.history = [];
   resetMessages();
   $("announcer").textContent = "New chat started.";
