@@ -132,6 +132,8 @@ class Assistant:
                     yield from events
                     results.append((call, result))
                 doc.messages.extend(self._tool_messages(results))
+                # The next round's text is a new paragraph, not a continuation of this one.
+                yield {"type": "text", "text": "\n\n"}
 
             raise _UserFacing("That question needed too many steps. Try breaking it into smaller questions.")
 

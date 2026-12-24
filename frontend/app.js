@@ -2,25 +2,42 @@
 
 const API = (window.APP_CONFIG && window.APP_CONFIG.apiBase || "").replace(/\/$/, "");
 
-const SUGGESTIONS = {
-  csv: [
+// Questions the sample files are known to answer.
+const SAMPLE_QUESTIONS = {
+  "brightline-sales-2025.csv": [
     "Which region brings in the most revenue?",
     "Chart monthly revenue over the year",
     "How does average order value differ by channel?",
     "Is there a relationship between units and revenue?",
   ],
-  pdf: [
-    "Summarize this document in five bullet points",
-    "What are the main risks mentioned?",
+  "brightline-annual-report-2025.pdf": [
+    "Summarize this report in five bullet points",
+    "What are the main risks?",
     "Chart revenue by quarter",
     "What are the plans for next year?",
   ],
 };
 
+// For anyone's own file, build the questions from what's in it.
+function suggestedQuestions(doc) {
+  if (SAMPLE_QUESTIONS[doc.filename]) return SAMPLE_QUESTIONS[doc.filename];
+  if (doc.kind === "pdf") {
+    return ["Summarize this document in five bullet points", "What are the key dates and numbers?", "What should a reader do after this?"];
+  }
+  const first = (dtype) => doc.columns.find((c) => c.dtype === dtype && !/(^|[_ ])id$/i.test(c.name))?.name;
+  const [number, text, date] = [first("number"), first("text"), first("date")].map((n) => n && label(n));
+  return [
+    "What stands out in this data?",
+    number && text && `Which ${text} has the highest ${number}?`,
+    number && date && `Chart ${number} by month`,
+    "Which columns have missing values?",
+  ].filter(Boolean);
+}
+
 const $ = (id) => document.getElementById(id);
 // The server keeps nothing between requests: the browser holds the file and
 // the conversation, and sends both with each question.
-const state = { doc: null, file: null, history: [], busy: false, keyRequired: false };
+const state = { doc: null, file: null, history: [], busy: false, uploading: false, keyRequired: false, request: null };
 const KEY_STORE = "quill.apiKey";
 
 function getKey() {
@@ -39,22 +56,19 @@ function providerOf(key) {
 const PROVIDER_NAMES = { anthropic: "Claude", openai: "OpenAI" };
 const KEY_HEADERS = { anthropic: "X-Anthropic-Key", openai: "X-OpenAI-Key" };
 
-function refreshKeyPanel() {
-  const panel = $("key-panel");
-  panel.hidden = !state.keyRequired;
+// Ask for a key when one is needed; once saved, shrink to one line that says which model answers.
+function refreshKeyPanel(editing = false) {
   const key = getKey();
-  panel.classList.toggle("missing", state.keyRequired && !key);
-  $("key-status").textContent = key ? `${PROVIDER_NAMES[providerOf(key)]} key saved for this tab (…${key.slice(-4)}).` : "";
-  if (key) $("api-key").value = "";
-  refreshModelBadge();
-}
-
-// Show the model that will answer: the saved key's provider, or the server's own.
-function refreshModelBadge() {
-  const key = getKey();
-  const model = state.keyRequired && key && state.models ? state.models[providerOf(key)] : state.serverModel;
-  $("model-badge").textContent = model || "";
-  $("model-badge").hidden = !model;
+  const provider = key ? providerOf(key) : null;
+  $("key-panel").hidden = !state.keyRequired || (!!key && !editing);
+  $("key-status").textContent = "";
+  $("api-key").value = "";
+  const model = state.keyRequired ? key && state.models?.[provider] : state.serverModel;
+  $("using").hidden = !model || !$("key-panel").hidden;
+  $("using-text").textContent = !model ? "" : key
+    ? `Answering with ${model}, using your ${PROVIDER_NAMES[provider]} key ending ${key.slice(-4)}.`
+    : `Answering with ${model}.`;
+  $("key-change").hidden = !state.keyRequired;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -70,19 +84,36 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-function md(text) {
-  return DOMPurify.sanitize(marked.parse(text, { breaks: false, gfm: true }));
+// Answers can repeat text from a hostile file. Images would load on their own and
+// could carry data out in their address, so they're dropped, along with anything interactive.
+const SAFE_HTML = { USE_PROFILES: { html: true }, FORBID_TAGS: ["img", "picture", "video", "audio", "style", "form", "input", "button", "textarea", "select"], FORBID_ATTR: ["style"] };
+
+function renderMarkdown(node, text) {
+  node.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks: false, gfm: true }), SAFE_HTML);
+  node.querySelectorAll("a[href]").forEach((a) => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+  node.querySelectorAll("table").forEach((t) => {
+    const wrap = el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": "Table" });
+    t.replaceWith(wrap);
+    wrap.append(t);
+  });
 }
 
 function formatBytes(n) {
   return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function formatCell(v) {
+// `column` is the header, when there is one: years and ids aren't quantities, so they get no commas.
+function formatCell(v, column = "") {
   if (v === null || v === undefined) return "";
-  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
-  return String(v);
+  if (typeof v === "number") {
+    if (Number.isInteger(v) && /(^|[_ ])(year|id|code|zip)$/i.test(column)) return String(v);
+    return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+  return String(v).replace(/T00:00:00$/, "");
 }
+
+const label = (name) => String(name).replaceAll("_", " ");
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
 async function api(path, options = {}) {
   const res = await fetch(API + path, options);
@@ -106,11 +137,13 @@ function setUploadStatus(text, isError = false) {
 }
 
 async function uploadFile(file) {
-  if (!file) return;
+  if (!file || state.uploading) return;
   if (state.maxBytes && file.size > state.maxBytes) {
     setUploadStatus(`That file is larger than ${state.maxBytes / 1024 / 1024} MB.`, true);
     return;
   }
+  state.uploading = true;
+  $("dropzone").classList.add("reading");
   setUploadStatus(`Reading ${file.name}…`);
   const form = new FormData();
   form.append("file", file);
@@ -118,11 +151,15 @@ async function uploadFile(file) {
     openDocument(await api("/api/documents", { method: "POST", body: form }), file);
     setUploadStatus("");
   } catch (err) {
-    setUploadStatus(err.message, true);
+    setUploadStatus(err instanceof TypeError ? "Couldn't reach the server. Check your connection and try again." : err.message, true);
+  } finally {
+    state.uploading = false;
+    $("dropzone").classList.remove("reading");
+    $("file-input").value = ""; // so choosing the same file again counts as a change
   }
 }
 
-async function loadSample(name, button) {
+async function loadSample(name) {
   document.querySelectorAll("[data-sample]").forEach((b) => (b.disabled = true));
   setUploadStatus("Loading the sample…");
   try {
@@ -138,13 +175,31 @@ async function loadSample(name, button) {
   }
 }
 
+// Switch screens; browsers that support it slide the dropped file into place as the document card.
+function switchScreen(update) {
+  if (document.startViewTransition && !Ink.reduced()) return document.startViewTransition(update).updateCallbackDone;
+  update();
+  return Promise.resolve();
+}
+
+function stopAnswering() {
+  state.request?.abort();
+  state.request = null;
+  setBusy(false);
+}
+
 function showStart() {
+  stopAnswering();
   state.doc = null;
   state.file = null;
   state.history = [];
-  $("workspace").hidden = true;
-  $("start").hidden = false;
-  $("file-input").value = "";
+  switchScreen(() => {
+    clearMessages();
+    $("workspace").hidden = true;
+    $("start").hidden = false;
+    document.body.classList.remove("working");
+    scrollTo(0, 0);
+  }).then(() => $("file-input").focus({ preventScroll: true }));
 }
 
 // ---------------------------------------------------------------- workspace
@@ -153,53 +208,75 @@ function openDocument(doc, file) {
   state.doc = doc;
   state.file = file;
   state.history = [];
-  $("start").hidden = true;
-  $("workspace").hidden = false;
 
-  $("doc-kind").textContent = doc.kind.toUpperCase();
-  $("doc-name").textContent = doc.filename;
   const details = $("doc-details");
   details.replaceChildren();
-
+  $("doc-name").textContent = doc.filename;
+  $("doc-more").hidden = false;
   if (doc.kind === "csv") {
-    $("doc-meta").textContent = `${doc.rows.toLocaleString()} rows · ${doc.columns.length} columns · ${formatBytes(doc.size_bytes)}`;
-    details.append(el("div", { class: "columns" },
-      ...doc.columns.map((c) => el("span", { class: "col", title: c.dtype }, c.name, el("small", { text: c.dtype })))));
+    $("doc-meta").textContent = `CSV, ${plural(doc.rows, "row")}, ${formatBytes(doc.size_bytes)}`;
+    $("doc-more-label").textContent = plural(doc.columns.length, "column");
+    details.append(el("ul", { class: "columns" }, ...doc.columns.map((c, i) => {
+      const example = doc.sample.rows.map((r) => r[i]).find((v) => v !== null);
+      return el("li", {}, el("span", { text: c.name }), el("small", { text: formatCell(example, c.name) || c.dtype }));
+    })));
   } else {
-    $("doc-meta").textContent = `${doc.pages} page${doc.pages === 1 ? "" : "s"} · ${formatBytes(doc.size_bytes)}`;
-    if (doc.preview) details.append(el("p", { class: "preview", text: doc.preview }));
+    $("doc-meta").textContent = `PDF, ${plural(doc.pages, "page")}, ${formatBytes(doc.size_bytes)}`;
+    $("doc-more-label").textContent = "How it starts";
+    if (doc.preview) details.append(el("p", { class: "preview", text: tidyPreview(doc.preview) }));
+    else $("doc-more").hidden = true;
   }
+  $("doc-more").open = matchMedia("(min-width: 821px)").matches;
 
-  const list = $("suggestions");
-  list.replaceChildren(...SUGGESTIONS[doc.kind].map((q) => {
-    const b = el("button", { class: "suggestion", type: "button", text: q });
-    b.addEventListener("click", () => ask(q));
-    return b;
-  }));
+  switchScreen(() => {
+    $("start").hidden = true;
+    $("workspace").hidden = false;
+    document.body.classList.add("working");
+    scrollTo(0, 0);
+    resetMessages();
+    refreshKeyPanel();
+  }).then(() => {
+    // Don't pop up a phone keyboard over the page that just opened.
+    if (matchMedia("(pointer: coarse)").matches) $("messages").focus({ preventScroll: true });
+    else ($("key-panel").hidden ? $("question") : $("api-key")).focus();
+  });
+}
 
-  resetMessages();
-  refreshKeyPanel();
-  (state.keyRequired && !getKey() ? $("api-key") : $("question")).focus();
+// PDF text breaks at the end of every printed line; join those, and end on a whole word.
+function tidyPreview(text) {
+  const joined = text.replace(/(.{50,})\n/g, "$1 ");
+  return text.length < 600 ? joined : `${joined.replace(/\s+\S*$/, "")}…`;
+}
+
+function clearMessages() {
+  charts.forEach((c) => c.destroy());
+  charts.clear();
+  $("messages").replaceChildren();
 }
 
 function resetMessages() {
-  $("messages").replaceChildren(el("div", { class: "empty-chat" },
-    el("strong", { text: "Ready when you are." }),
-    state.doc.kind === "csv"
-      ? "Ask about totals, trends, rankings or comparisons. Ask for a chart any time."
-      : "Ask for a summary, a specific fact, or a chart of figures in the document."));
+  clearMessages();
+  $("messages").append(el("div", { class: "empty-chat" },
+    el("h2", { text: "What do you want to know?" }),
+    el("div", { class: "suggestions" }, ...suggestedQuestions(state.doc).map((q) => {
+      const b = el("button", { type: "button", text: q });
+      b.addEventListener("click", () => ask(q));
+      return b;
+    }))));
 }
+
+// Follow the answer as it streams, unless the reader has scrolled up.
+let following = true;
 
 function scrollToEnd() {
   const m = $("messages");
-  m.scrollTop = m.scrollHeight;
+  if (following) m.scrollTop = m.scrollHeight;
 }
 
 function setBusy(busy) {
   state.busy = busy;
   $("send").disabled = busy;
-  $("new-chat").disabled = busy;
-  document.querySelectorAll(".suggestion").forEach((b) => (b.disabled = busy));
+  $("messages").setAttribute("aria-busy", String(busy));
 }
 
 // ---------------------------------------------------------------- asking
@@ -207,21 +284,31 @@ function setBusy(busy) {
 async function ask(question) {
   question = question.trim();
   if (!question || state.busy || !state.doc) return;
+  if (state.maxQuestion && question.length > state.maxQuestion) {
+    $("announcer").textContent = "";
+    showNote(`Keep questions under ${state.maxQuestion.toLocaleString()} characters. This one has ${question.length.toLocaleString()}.`);
+    return;
+  }
   if (state.keyRequired && !getKey()) {
     refreshKeyPanel();
-    $("key-status").textContent = "Add your API key first.";
+    $("question").value = question;
+    autosize();
+    $("key-status").textContent = "Add your API key first. Your question is waiting in the box.";
     $("api-key").focus();
     return;
   }
   $("question").value = "";
   autosize();
-  $("messages").querySelector(".empty-chat")?.remove();
+  $("messages").querySelectorAll(".empty-chat, .passing").forEach((n) => n.remove());
 
-  $("messages").append(el("div", { class: "msg-user" }, el("p", { text: question })));
-  const view = new AnswerView();
+  const view = new AnswerView(question);
   $("messages").append(view.root);
+  following = true;
   scrollToEnd();
   setBusy(true);
+  $("announcer").textContent = "Working on it.";
+  const request = new AbortController();
+  state.request = request;
 
   try {
     const form = new FormData();
@@ -232,22 +319,41 @@ async function ask(question) {
       method: "POST",
       headers: getKey() ? { [KEY_HEADERS[providerOf(getKey())]]: getKey() } : {},
       body: form,
+      signal: request.signal,
     });
     if (!res.ok) {
       let detail = `Request failed (${res.status})`;
-      try { detail = (await res.json()).detail || detail; } catch { /* ignore */ }
-      if (res.status === 401) { setKey(""); refreshKeyPanel(); $("api-key").focus(); }
+      try {
+        const body = await res.json();
+        if (typeof body.detail === "string") detail = body.detail;
+      } catch { /* not JSON */ }
+      if (res.status === 401) { setKey(""); refreshKeyPanel(); }
       view.error(detail);
       return;
     }
-    await readEvents(res.body, (event) => view.handle(event));
-  } catch (err) {
-    view.error("Lost the connection to the server. Please try again.");
+    await readEvents(res.body, (event) => { if (!request.signal.aborted) view.handle(event); });
+    if (!view.closed && !request.signal.aborted) view.error("The answer stopped early. Please ask again.");
+  } catch {
+    if (!request.signal.aborted) view.error("Lost the connection to the server. Please try again.");
   } finally {
-    view.finish();
-    setBusy(false);
-    $("question").focus();
+    // Leaving for a new chat or another file aborts the request; there's nothing left to finish.
+    if (!request.signal.aborted) {
+      setBusy(false);
+      state.request = null;
+      view.finish();
+      $("announcer").textContent = view.errored ? "" : `Answer: ${view.answer.textContent}`;
+      if (view.errored && !$("question").value) { $("question").value = question; autosize(); }
+      if (!$("key-panel").hidden) $("api-key").focus();
+      else if (!matchMedia("(pointer: coarse)").matches) $("question").focus();
+    }
   }
+}
+
+function showNote(message) {
+  $("messages").querySelectorAll(".passing").forEach((n) => n.remove());
+  $("messages").append(el("p", { class: "error-note passing", role: "alert", text: message }));
+  following = true;
+  scrollToEnd();
 }
 
 async function readEvents(body, onEvent) {
@@ -272,47 +378,49 @@ async function readEvents(body, onEvent) {
 }
 
 class AnswerView {
-  constructor() {
+  constructor(question) {
     this.text = "";
     this.sources = [];
-    this.root = el("div", { class: "msg-bot" });
-    this.statusLine = el("div", { class: "status-line" });
-    this.answer = el("div", { class: "answer" }, el("div", { class: "typing", "aria-label": "Thinking" }, el("span"), el("span"), el("span")));
-    this.extras = el("div", { class: "msg-bot" });
-    this.root.append(this.statusLine, this.answer, this.extras);
-    this.pending = false;
+    this.queries = 0;
+    this.answer = el("div", { class: "answer" });
+    this.extras = el("div", { class: "extras" });
+    this.status = el("p", { class: "working-line" }, scribble(), el("span", { text: state.doc.kind === "pdf" ? "Reading the document" : "Looking at the columns" }));
+    this.root = el("article", { class: "entry" }, el("h2", { class: "asked", text: question }), this.answer, this.extras, this.status);
+  }
+
+  say(text) {
+    this.status.lastChild.textContent = text;
   }
 
   handle(e) {
     switch (e.type) {
       case "text":
         this.text += e.text;
+        if (e.text.trim()) this.say("Writing");
         this.render();
         break;
-      case "status":
-        this.statusLine.append(el("span", { class: "status-pill", text: e.text }));
-        break;
       case "table":
+        this.queries += 1;
+        this.say(`Ran ${plural(this.queries, "query").replace("querys", "queries")} on ${plural(state.doc.rows, "row")}`);
         this.extras.append(dataTable(e));
         break;
       case "chart":
+        this.say("Drawing a chart");
         this.extras.prepend(chartCard(e.spec));
         break;
       case "citation":
         this.addSource(e);
         break;
       case "error":
+        this.closed = true;
         this.error(e.message);
         break;
       case "history":
         state.history = e.messages;
         break;
       case "done":
-        if (e.usage) {
-          const u = e.usage;
-          const cached = u.cache_read_input_tokens ? ` · ${u.cache_read_input_tokens.toLocaleString()} cached` : "";
-          this.usage = el("div", { class: "usage", text: `${(u.input_tokens + u.cache_read_input_tokens).toLocaleString()} in${cached} · ${u.output_tokens.toLocaleString()} out` });
-        }
+        this.closed = true;
+        if (e.usage) this.usage = usageLine(e.usage);
         break;
     }
     scrollToEnd();
@@ -323,101 +431,172 @@ class AnswerView {
     this.pending = true;
     requestAnimationFrame(() => {
       this.pending = false;
-      this.answer.innerHTML = md(this.text);
+      if (this.finished) return;
+      renderMarkdown(this.answer, this.text);
       scrollToEnd();
     });
   }
 
   addSource(c) {
-    const key = `${c.pages}|${c.quote}`;
-    if (this.sources.some((s) => s.key === key)) return;
-    this.sources.push({ key, ...c });
+    const quote = c.quote.replace(/\s+/g, " ").trim();
+    const key = `${c.pages}|${quote}`;
+    if (!quote || this.sources.some((s) => s.key === key)) return;
+    this.sources.push({ key, quote, pages: c.pages });
   }
 
   error(message) {
     this.errored = true;
-    this.extras.append(el("div", { class: "error-note", role: "alert", text: message }));
+    this.extras.append(el("p", { class: "error-note", role: "alert", text: message }));
   }
 
   finish() {
-    if (!this.text) this.answer.remove();
-    else this.answer.innerHTML = md(this.text);
-    if (!this.statusLine.childElementCount) this.statusLine.remove();
-    if (this.sources.length) {
-      const list = el("ol");
-      for (const s of this.sources) {
-        const page = s.pages ? (s.pages[0] === s.pages[1] ? `p. ${s.pages[0]}` : `pp. ${s.pages[0]}–${s.pages[1]}`) : "";
-        list.append(el("li", {}, page && el("span", { class: "page", text: page }), el("q", { text: s.quote.trim() })));
-      }
-      this.root.append(el("div", { class: "sources" }, el("h4", { text: "Sources" }), list));
-    }
+    this.finished = true;
+    this.status.remove();
+    if (this.text.trim()) renderMarkdown(this.answer, this.text);
+    else this.answer.remove();
+    if (this.sources.length) this.root.append(sourceList(this.sources));
     if (this.usage) this.root.append(this.usage);
+    if (!this.extras.childElementCount) this.extras.remove();
+    scrollToEnd();
   }
+}
+
+// A line of joined-up loops that keeps writing itself while the model works.
+function scribble() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 74 20");
+  svg.setAttribute("class", "scribble");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", `M2 15${"c6 0 11-12 6-12s-3 12 4 12".repeat(7)}`);
+  path.setAttribute("pathLength", "100");
+  svg.append(path);
+  return svg;
+}
+
+function pageLabel(pages) {
+  if (!pages) return "";
+  return pages[0] === pages[1] ? `Page ${pages[0]}` : `Pages ${pages[0]} to ${pages[1]}`;
+}
+
+function sourceList(sources) {
+  const list = el("ul", {}, ...sources.map((s) =>
+    el("li", {}, s.pages && el("span", { class: "source-page", text: pageLabel(s.pages) }), el("q", { text: s.quote }))));
+  const section = el("section", { class: "sources", "aria-label": "Sources" }, el("h3", { text: "Where this comes from" }), list);
+  // Once it's on the page, the pen underlines each page number.
+  requestAnimationFrame(() => {
+    [...list.querySelectorAll(".source-page")].slice(0, 12).forEach((node, i) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "ink");
+      svg.setAttribute("aria-hidden", "true");
+      const r = { x: 0, y: 0, w: node.offsetWidth, h: node.offsetHeight - 3 };
+      node.append(svg);
+      setTimeout(() => Ink.stroke(svg, Ink.underline(r), { width: 4, duration: 260, step: 2 }), Ink.reduced() ? 0 : i * 140);
+    });
+  });
+  return section;
+}
+
+function usageLine(u) {
+  const read = u.input_tokens + u.cache_read_input_tokens + (u.cache_creation_input_tokens || 0);
+  const cached = u.cache_read_input_tokens ? `, ${u.cache_read_input_tokens.toLocaleString()} of them from cache` : "";
+  return el("p", { class: "usage", text: `Read ${read.toLocaleString()} tokens${cached}. Wrote ${u.output_tokens.toLocaleString()}.` });
 }
 
 // ---------------------------------------------------------------- tables and charts
 
 function dataTable(t) {
-  const numeric = t.columns.map((_, i) => t.rows.length > 0 && t.rows.every((r) => r[i] === null || typeof r[i] === "number"));
-  const head = el("tr", {}, ...t.columns.map((c) => el("th", { text: c })));
-  const body = t.rows.map((r) => el("tr", {}, ...r.map((v, i) => el("td", { class: numeric[i] ? "num" : "", text: formatCell(v) }))));
-  const n = t.rows.length;
-  return el("details", { class: "card data" },
-    el("summary", { text: `${t.title || "Data"} · ${n} row${n === 1 ? "" : "s"}` }),
-    el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), el("tbody", {}, ...body))));
+  return el("details", { class: "data" },
+    el("summary", { text: `${t.title || "Data"} (${plural(t.rows.length, "row")})` }),
+    tableNode(t.columns, t.rows));
+}
+
+function tableNode(columns, rows) {
+  const numeric = columns.map((_, i) => rows.length > 0 && rows.every((r) => r[i] === null || typeof r[i] === "number"));
+  const head = el("tr", {}, ...columns.map((c, i) => el("th", { scope: "col", class: numeric[i] ? "num" : "", text: label(c) })));
+  const body = rows.map((r) => el("tr", {}, ...r.map((v, i) => el("td", { class: numeric[i] ? "num" : "", text: formatCell(v, columns[i]) }))));
+  return el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": "Table" },
+    el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
 }
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function chartCard(spec) {
-  const canvas = el("canvas", { role: "img", "aria-label": spec.title });
-  const card = el("figure", { class: "card chart-card" }, el("h4", { text: spec.title }), el("div", { class: "chart-box" }, canvas));
-  card.style.margin = "0";
+const charts = new Map(); // canvas -> Chart, so they can be freed and recoloured
 
+function chartCard(spec) {
+  const canvas = el("canvas", { role: "img", "aria-label": `Chart: ${spec.title}` });
+  const card = el("figure", { class: "chart-card" },
+    el("figcaption", { text: spec.title }),
+    el("div", { class: "chart-box" }, canvas),
+    el("details", { class: "data" }, el("summary", { text: "Show the figures" }), chartFigures(spec)));
+  requestAnimationFrame(() => drawChart(canvas, spec, !Ink.reduced()));
+  return card;
+}
+
+function chartFigures(spec) {
+  if (spec.type === "scatter") {
+    return tableNode([spec.x_label, spec.y_label], spec.datasets[0].data.map((p) => [p.x, p.y]));
+  }
+  return tableNode([spec.x_label || "", ...spec.datasets.map((d) => d.label)],
+    spec.labels.map((l, i) => [l, ...spec.datasets.map((d) => d.data[i])]));
+}
+
+function drawChart(canvas, spec, animate) {
+  if (!canvas.isConnected) return;
+  canvas.chartSpec = spec;
+  charts.get(canvas)?.destroy();
   const palette = [1, 2, 3, 4, 5, 6].map((i) => cssVar(`--chart-${i}`));
   const text = cssVar("--muted");
-  const grid = cssVar("--grid");
+  const surface = cssVar("--sheet");
   const pie = spec.type === "pie";
+  const line = spec.type === "line";
+  Chart.defaults.font.family = '"Alegreya Sans", sans-serif';
+  Chart.defaults.font.size = 14;
 
-  const datasets = spec.datasets.map((d, i) => ({
-    label: d.label,
-    data: d.data,
-    backgroundColor: pie ? spec.labels.map((_, j) => palette[j % palette.length]) : palette[i % palette.length] + (spec.type === "line" ? "" : "cc"),
-    borderColor: pie ? cssVar("--surface") : palette[i % palette.length],
-    borderWidth: pie ? 2 : spec.type === "line" ? 2.5 : 0,
-    borderRadius: spec.type === "bar" ? 6 : 0,
-    pointRadius: spec.type === "scatter" ? 3 : spec.type === "line" ? 2.5 : 0,
-    tension: 0.3,
-  }));
-
-  const axis = (title) => ({
-    grid: { color: grid },
-    ticks: { color: text, maxRotation: 45, autoSkip: true },
-    title: { display: !!title, text: title || "", color: text },
+  const datasets = spec.datasets.map((d, i) => {
+    const colour = palette[i % palette.length];
+    return {
+      label: label(d.label),
+      data: d.data,
+      backgroundColor: pie ? spec.labels.map((_, j) => palette[j % palette.length]) : spec.type === "scatter" ? `${colour}88` : colour,
+      borderColor: pie ? surface : colour,
+      borderWidth: pie || line ? 2 : 0,
+      borderRadius: spec.type === "bar" ? { topLeft: 4, topRight: 4 } : 0,
+      maxBarThickness: 44,
+      pointRadius: line && spec.labels.length > 40 ? 0 : 4,
+      pointHoverRadius: 6,
+      tension: 0,
+    };
   });
 
-  requestAnimationFrame(() => {
-    new Chart(canvas, {
-      type: spec.type,
-      data: { labels: spec.labels, datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 500 },
-        plugins: {
-          legend: { display: pie || datasets.length > 1, labels: { color: text, boxWidth: 12 } },
-          tooltip: { callbacks: { label: (ctx) => {
-            const v = spec.type === "scatter" ? `(${formatCell(ctx.raw.x)}, ${formatCell(ctx.raw.y)})` : formatCell(ctx.raw);
-            return `${ctx.dataset.label}: ${v}`;
-          } } },
-        },
-        scales: pie ? {} : { x: axis(spec.x_label), y: { ...axis(spec.y_label), beginAtZero: spec.type === "bar" } },
+  const axis = (title, grid) => ({
+    grid: { display: grid, color: cssVar("--rule") },
+    border: { display: !grid, color: cssVar("--line") },
+    ticks: { color: text, maxRotation: 45, autoSkip: !(spec.type === "bar" && spec.labels.length <= 8), autoSkipPadding: 12 },
+    title: { display: !!title, text: title ? label(title) : "", color: text },
+  });
+
+  charts.set(canvas, new Chart(canvas, {
+    type: spec.type,
+    data: { labels: spec.labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: line ? { mode: "index", intersect: false } : { mode: "nearest", intersect: true },
+      // Bars and points arrive left to right, as if someone were drawing them.
+      animation: animate ? { duration: 600, easing: "easeOutCubic", delay: (c) => (c.type === "data" ? Math.min(c.dataIndex * 45, 700) : 0) } : false,
+      plugins: {
+        legend: { display: pie || datasets.length > 1, position: "bottom", labels: { color: text, boxWidth: 12, boxHeight: 12 } },
+        tooltip: { callbacks: { label: (ctx) => {
+          if (spec.type === "scatter") return `${label(spec.x_label)} ${formatCell(ctx.raw.x)}, ${label(spec.y_label)} ${formatCell(ctx.raw.y)}`;
+          return `${ctx.dataset.label}: ${formatCell(ctx.raw)}`;
+        } } },
       },
-    });
-  });
-  return card;
+      scales: pie ? {} : { x: axis(spec.x_label, spec.type === "scatter"), y: { ...axis(spec.y_label, true), beginAtZero: spec.type === "bar" } },
+    },
+  }));
 }
 
 // ---------------------------------------------------------------- wiring
@@ -432,47 +611,73 @@ function init() {
   const input = $("file-input");
   const zone = $("dropzone");
   input.addEventListener("change", () => uploadFile(input.files[0]));
-  ["dragenter", "dragover"].forEach((t) => zone.addEventListener(t, (e) => { e.preventDefault(); zone.classList.add("drag"); }));
-  ["dragleave", "drop"].forEach((t) => zone.addEventListener(t, (e) => { e.preventDefault(); zone.classList.remove("drag"); }));
-  zone.addEventListener("drop", (e) => uploadFile(e.dataTransfer.files[0]));
-  document.querySelectorAll("[data-sample]").forEach((b) => b.addEventListener("click", () => loadSample(b.dataset.sample, b)));
 
+  // A file can be dropped anywhere on the start screen. Elsewhere, stop the browser from opening it over the app.
+  const dragging = (on) => {
+    if (zone.classList.contains("drag") === on) return;
+    zone.classList.toggle("drag", on);
+    $("drop-ink").replaceChildren();
+    if (on) Ink.stroke($("drop-ink"), Ink.loop({ x: 34, y: 26, w: zone.offsetWidth - 68, h: zone.offsetHeight - 52 }, 14), { width: 6, duration: 500 });
+  };
+  addEventListener("dragover", (e) => { e.preventDefault(); if (!$("start").hidden && !$("notice").open) dragging(true); });
+  addEventListener("dragleave", (e) => { if (!e.relatedTarget) dragging(false); });
+  addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragging(false);
+    if (!$("start").hidden && !$("notice").open) uploadFile(e.dataTransfer.files[0]);
+  });
+  document.querySelectorAll("[data-sample]").forEach((b) => b.addEventListener("click", () => loadSample(b.dataset.sample)));
+
+  $("messages").addEventListener("scroll", () => {
+    const m = $("messages");
+    following = m.scrollHeight - m.scrollTop - m.clientHeight < 60;
+  });
   $("ask-form").addEventListener("submit", (e) => { e.preventDefault(); ask($("question").value); });
   $("question").addEventListener("input", autosize);
+  $("key-change").addEventListener("click", () => { refreshKeyPanel(true); $("api-key").focus(); });
   $("key-panel").addEventListener("submit", (e) => {
     e.preventDefault();
     const value = $("api-key").value.trim();
-    if (!value) { setKey(""); refreshKeyPanel(); return; }
+    if (!value) { if (getKey()) refreshKeyPanel(); else $("key-status").textContent = "Paste a key first."; return; }
     if (!value.startsWith("sk-")) { $("key-status").textContent = "Anthropic keys start with sk-ant- and OpenAI keys with sk-."; return; }
     // Each provider keeps a conversation in its own format, so switching provider starts a new chat.
-    const switched = getKey() && providerOf(getKey()) !== providerOf(value) && state.history.length;
+    const switched = state.provider && state.provider !== providerOf(value) && (state.history.length || state.busy);
+    if (switched) newChat();
     setKey(value);
-    if (switched && !state.busy) { state.history = []; resetMessages(); }
+    state.provider = providerOf(value);
     refreshKeyPanel();
     $("question").focus();
   });
   $("question").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask($("question").value); }
   });
-  $("new-file").addEventListener("click", () => { if (!state.busy) showStart(); });
-  $("new-chat").addEventListener("click", () => {
-    if (!state.doc || state.busy) return;
-    state.history = [];
-    resetMessages();
+  $("new-file").addEventListener("click", showStart);
+  $("new-chat").addEventListener("click", newChat);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    [...charts.keys()].forEach((canvas) => drawChart(canvas, canvas.chartSpec, false));
   });
 
+  if (getKey()) state.provider = providerOf(getKey());
   api("/api/health").then((h) => {
     state.serverModel = h.model;
     state.models = h.models;
     state.keyRequired = !!h.key_required;
-    refreshModelBadge();
     $("byok-note").hidden = !state.keyRequired;
     if (state.doc) refreshKeyPanel();
-  }).catch(() => setUploadStatus("The API isn't reachable right now. If it's on a free host, it may be waking up; try again in a minute.", true));
+  }).catch(() => setUploadStatus("Quill's server isn't answering right now. Try again in a minute.", true));
   api("/api/limits").then((l) => {
     state.maxBytes = l.max_upload_mb * 1024 * 1024;
-    $("limits-hint").textContent = `PDF up to ${l.max_pdf_pages} pages or CSV, up to ${l.max_upload_mb} MB`;
+    state.maxQuestion = l.max_question_chars;
+    $("limits-hint").textContent = `PDF up to ${l.max_pdf_pages} pages, or CSV. ${l.max_upload_mb} MB at most.`;
   }).catch(() => {});
+}
+
+function newChat() {
+  if (!state.doc) return;
+  stopAnswering();
+  state.history = [];
+  resetMessages();
+  $("announcer").textContent = "New chat started.";
 }
 
 init();

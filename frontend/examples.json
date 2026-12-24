@@ -1,0 +1,56 @@
+{
+  "report": [
+    {
+      "question": "What was revenue in the last quarter?",
+      "answer": "$82,984. It was the strongest quarter of 2025, with 34.3% of the year's revenue.",
+      "page": 1,
+      "mark": "q4"
+    },
+    {
+      "question": "What could go wrong next year?",
+      "answer": "Green coffee is the biggest cost risk, after prices rose 18%. The report also warns that sales lean heavily on Cairo.",
+      "page": 2,
+      "mark": "coffee"
+    },
+    {
+      "question": "How big is the team?",
+      "answer": "46 people at the end of the year, up from 31.",
+      "page": 2,
+      "mark": "team"
+    }
+  ],
+  "sales": [
+    {
+      "question": "Which region brings in the most revenue?",
+      "finding": "Cairo, with $89,597 of the $241,820 total.",
+      "query": {
+        "group_by": [{ "column": "region" }],
+        "metrics": [{ "agg": "sum", "column": "revenue" }],
+        "sort": [{ "column": "sum_revenue" }]
+      },
+      "labels": ["Cairo", "Giza", "Alexandria", "Mansoura"],
+      "values": [89597.31, 60036.13, 57731.2, 34455.65]
+    },
+    {
+      "question": "How did revenue move over the year?",
+      "finding": "It jumped at the end. December took $37,698, more than twice January.",
+      "query": {
+        "group_by": [{ "column": "order_date", "time_unit": "month" }],
+        "metrics": [{ "agg": "sum", "column": "revenue" }]
+      },
+      "labels": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+      "values": [16080.41, 16086.39, 15814.8, 16371.88, 21439.44, 16991.34, 14497.18, 20712.6, 20842.47, 25411.67, 19873.93, 37698.18]
+    },
+    {
+      "question": "Which channel has the biggest orders?",
+      "finding": "Wholesale. An average order is $300, about five times one online or in store.",
+      "query": {
+        "group_by": [{ "column": "channel" }],
+        "metrics": [{ "agg": "mean", "column": "revenue" }],
+        "sort": [{ "column": "mean_revenue" }]
+      },
+      "labels": ["Wholesale", "Online", "Store"],
+      "values": [299.71, 63.06, 59.29]
+    }
+  ]
+}

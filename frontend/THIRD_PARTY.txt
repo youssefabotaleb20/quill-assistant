@@ -1,0 +1,7 @@
+Third-party files served with Quill.
+
+vendor/marked.min.js     marked 12.0.2, MIT, https://github.com/markedjs/marked
+vendor/purify.min.js     DOMPurify 3.5.2, Apache-2.0 or MPL-2.0, https://github.com/cure53/DOMPurify
+vendor/chart.umd.min.js  Chart.js 4.6.4, MIT, https://github.com/chartjs/Chart.js
+fonts/grenze-*           Grenze by Omnibus-Type, SIL Open Font License 1.1
+fonts/alegreya-sans-*    Alegreya Sans by Juan Pablo del Peral (Huerta Tipografica), SIL Open Font License 1.1

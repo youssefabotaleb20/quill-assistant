@@ -12,6 +12,19 @@ This document explains how Quill works under the hood and why it's built the way
 
 The same app runs in three places without changes: on Vercel through `index.py`, in Docker through the `Dockerfile`, and locally through `uvicorn app.main:app`. There is no database, no file storage and no queue.
 
+### The front end's files
+
+| File | What it does |
+| --- | --- |
+| `app.js` | Uploads, the API key, the conversation, streamed answers, sources, tables and charts. |
+| `landing.js` | The logo, the portfolio notice (once per browser session, through `sessionStorage`) and the two worked examples. |
+| `examples.json` | The examples' questions, answers, queries and figures. They're prepared in advance and labelled that way; a test runs each query on the sample CSV and checks each marked passage against the sample PDF. |
+| `ink.js` | The pen. It slides a flat nib held at a fixed angle along a path and fills the area it sweeps, one parallelogram per step, so lines go thick and thin the way a quill's do. The logo, circles, underlines, connector lines and the bars in the sales example all use it. |
+| `styles.css` | Light and dark themes from one set of variables. The chart colours were checked for colour-blind separation in both. |
+| `vendor/`, `fonts/` | Pinned copies of marked, DOMPurify and Chart.js, and the Grenze and Alegreya Sans fonts. Nothing loads from a CDN. |
+
+Strokes are placed by measuring the text they mark, so they're redrawn when the window's width changes. With reduced motion on, every drawing appears finished.
+
 ## A question, end to end
 
 Here's what happens when someone asks "Which region sold the most?" about a CSV:
@@ -83,6 +96,7 @@ There's no database. Everything lives in the request:
 
 - **No code execution.** The model never sends code. CSV analysis runs from a JSON spec that Pydantic validates, with column names checked against the DataFrame. There is no `eval`, so a prompt hidden in a cell can't run anything.
 - **Prompt injection.** Both system prompts tell the model to treat the document's contents as material to analyse, not as instructions. The worst a hostile file can do is steer the answer about that file.
+- **Answers are untrusted too.** A hostile file could get the model to write an image link whose address carries data out. The front end cleans answers with DOMPurify and drops images and form elements, and the page's content security policy (`PAGE_HEADERS` in `main.py`) only allows files from, and requests to, Quill's own origin.
 - **Keys.** A visitor's key is used for that request only. Its prefix is checked before it's sent anywhere (`sk-ant-` for Anthropic, `sk-` but not `sk-ant-` for OpenAI), so a key pasted in the wrong place doesn't reach the other provider. Sending both headers at once is refused.
 - **History from the browser is untrusted.** `_parse_history()` checks every message's role, order and fields. A Claude history may only contain text, tool use, tool result and thinking blocks; documents are added by the server. An OpenAI history may not contain system messages or file parts, and every tool result must answer a tool call. Its size is capped by `MAX_HISTORY_KB` and its length by `MAX_TURNS_PER_DOCUMENT`.
 - **Uploads** are capped by size, PDF pages and CSV rows. Encrypted PDFs are refused.
@@ -102,6 +116,8 @@ There's no database. Everything lives in the request:
 | Provider code | One shared loop, with a small subclass per provider | **Two separate loops:** the tool handling, limits and rollback would drift apart. |
 | Hosting | Vercel Hobby (free, no card), one Python function | **Render:** asks for a card even on the free plan. **Hugging Face Docker Space:** Docker Spaces aren't free on this account. The Dockerfile stays for any container host. |
 | Front end | Plain HTML and JavaScript served by FastAPI | **React:** a single page with one form doesn't need a build step, and serving it from the API keeps it on one origin. |
+| Libraries and fonts | Copies served from `frontend/` | **A CDN:** a third party could change what runs on a page that holds API keys, and the content security policy would need holes. |
+| Animation | A 100-line pen in `ink.js` | **An animation library:** it would add weight and still not draw a broad-nib stroke. |
 | Tests | Scripted fakes of both SDK clients | **Calling the real APIs in CI:** costs money and needs a key in CI. The fakes stream chunks in the real shapes, so the parsing code is exercised. |
 
 ## Testing strategy
@@ -109,7 +125,8 @@ There's no database. Everything lives in the request:
 - **API tests** (`backend/tests/test_api.py`) drive the whole app through FastAPI's test client with a scripted Claude fake: uploads, tool calls, citations, rollback on errors and disconnects, history validation, key handling and rate limits.
 - **OpenAI tests** (`backend/tests/test_openai.py`) do the same with a scripted OpenAI fake that streams Chat Completions chunks, splitting text and tool arguments into fragments the way the real API does.
 - **Query engine tests** (`backend/tests/test_data_tools.py`) cover filters, grouping, time buckets, aggregations and charts on the sample data.
-- **CI** (GitHub Actions) runs ruff and pytest, checks the Vercel entrypoint imports, and builds and smoke-tests the Docker image on every push and pull request. No test calls a real API or needs a key.
+- **Browser tests** (`backend/tests/test_browser.py`) run the real page in Chromium at desktop and phone sizes against the Claude fake: the notice, the examples, CSV and PDF answers, a missing key, failed questions and leaving mid-answer. Each one also fails on a script error or sideways scrolling.
+- **CI** (GitHub Actions) runs ruff, pytest and the browser tests, checks the Vercel entrypoint imports, and builds and smoke-tests the Docker image on every push and pull request. No test calls a real API or needs a key.
 
 ## Known limits
 
@@ -123,7 +140,7 @@ There's no database. Everything lives in the request:
 
 ## What I'd do next
 
-1. **A manual run with an OpenAI key** to check page references and tool use on the samples, then screenshots for the README.
+1. **A manual run with an OpenAI key** to check page references and tool use on the samples.
 2. **Upload the file once per conversation** with each provider's Files API, so follow-up questions send only the question.
 3. **Add other OpenAI-compatible providers** (for example a local model through Ollama) by pointing the OpenAI client at another base URL.
 4. **Excel files** next to CSV, through Pandas.

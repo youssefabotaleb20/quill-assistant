@@ -17,7 +17,7 @@ import anthropic
 import openai
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import documents
@@ -37,9 +37,29 @@ SAMPLES = {"sales": "brightline-sales-2025.csv", "report": "brightline-annual-re
 USER_KEY_HEADER = "X-Anthropic-Key"
 OPENAI_KEY_HEADER = "X-OpenAI-Key"
 
+# The page only loads its own files and only talks to this server, so nothing in an
+# uploaded file or an answer can load or send anything elsewhere.
+PAGE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
 # Content blocks the browser may send back in its copy of a Claude conversation.
 # Documents are added by the server; anything else is refused.
 HISTORY_BLOCKS = {"text", "tool_use", "tool_result", "thinking", "redacted_thinking", "fallback"}
+
+
+class Frontend(StaticFiles):
+    """The static front end, with PAGE_HEADERS on every file."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(PAGE_HEADERS)
+        return response
 
 
 def _user_client(api_key: str) -> anthropic.Anthropic:
@@ -64,7 +84,7 @@ def create_app(
     X-OpenAI-Key header; it's used for that request only and never stored or
     logged.
     """
-    app = FastAPI(title="Quill: AI Document Assistant", version="1.2.0")
+    app = FastAPI(title="Quill: AI Document Assistant", version="1.3.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -199,7 +219,7 @@ def create_app(
     if FRONTEND_DIR.is_dir():
         # Serve the front end too, so one process runs the whole app.
         # API routes are registered first, so they take precedence.
-        app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+        app.mount("/", Frontend(directory=FRONTEND_DIR, html=True), name="frontend")
 
     return app
 
