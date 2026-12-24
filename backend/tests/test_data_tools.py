@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 
 import numpy as np
 import pandas as pd
 import pytest
+from pypdf import PdfReader
 
 from app import data_tools as dt
+
+from .conftest import SAMPLES
 
 
 @pytest.fixture
@@ -166,3 +171,19 @@ def test_table_is_json_safe():
     t = dt.table(frame)
     assert t["rows"][0] == [1, "2025-01-01T00:00:00", 3]
     assert t["rows"][1] == [None, None, 4]
+
+
+def test_front_end_examples_match_the_sample_files(df, report_pdf):
+    """The start screen shows prepared answers, so check them against the real data and the real report."""
+    examples = json.loads((SAMPLES.parent / "frontend" / "examples.json").read_text())
+    for ex in examples["sales"]:
+        result = dt.run_query(df, dt.Query.model_validate(ex["query"]))
+        assert list(result.iloc[:, -1].round(2)) == pytest.approx(ex["values"], abs=0.01), ex["question"]
+        if len(ex["labels"]) < 12:
+            assert list(result.iloc[:, 0]) == ex["labels"]
+
+    pages = [" ".join(p.extract_text().split()) for p in PdfReader(io.BytesIO(report_pdf)).pages]
+    html = (SAMPLES.parent / "frontend" / "index.html").read_text()
+    for ex in examples["report"]:
+        marked = re.search(rf'data-mark="{ex["mark"]}">([^<]+)<', html).group(1)
+        assert marked in pages[ex["page"] - 1]

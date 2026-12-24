@@ -2,13 +2,19 @@
 
 Upload a PDF or a CSV, ask questions in plain words, and get answers with page citations, data tables and charts. Built with Python, FastAPI, Pandas, NumPy and the Claude and OpenAI APIs.
 
-**Live demo:** https://quill-assistant-chi.vercel.app (bring your own Anthropic or OpenAI API key)
+**Live demo:** https://quill-assistant-chi.vercel.app (the examples on the start screen need no key; to ask your own questions, bring an Anthropic or OpenAI API key)
+
+This is a portfolio project, not a commercial service. The live site says so in a notice on the first visit and in the footer.
+
+![Quill's start screen: a sample report with one figure circled in ink and a line running to the answer it backs](docs/start-screen.png)
 
 - **Two providers:** paste an Anthropic key and Claude answers; paste an OpenAI key and an OpenAI model answers. The same tools, limits and front end serve both.
 - **PDFs:** the model reads the whole document and points to the pages behind each answer (Claude with built-in citations, OpenAI with page references in the text). Ask for a chart and it plots figures taken from the document.
 - **CSVs:** the model never sees the full table and never guesses numbers. It writes structured queries (filters, grouping, time buckets, aggregations) that the server validates and runs on the full dataset with Pandas, then explains the result and draws charts from it.
 
 Try it with the built-in samples: a year of sales for a fictional coffee company and its annual report.
+
+**Stack:** Python, FastAPI, Pandas, NumPy, pypdf, the Anthropic and OpenAI SDKs; plain HTML, CSS and JavaScript with Chart.js, marked and DOMPurify; pytest and Playwright; Vercel.
 
 ## How it works
 
@@ -40,6 +46,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the request flow, the secur
 - **Stateless server.** Nothing is stored between requests. The browser holds the file and the conversation and sends both to `POST /api/ask`; the server re-reads the file, checks the history's shape and size, answers, and returns the updated history. For PDFs the server re-attaches the document block itself, so the history the browser keeps stays small. That is what lets it run as a serverless function.
 - **Demo safety.** Uploads are size-, page- and row-limited and never written to disk. When the server's own key is used, questions are rate-limited per client so a public demo can't run up the bill.
 
+- **Untrusted answers.** An answer can repeat text from a hostile file, so its HTML is cleaned, images are dropped, and a content security policy stops the page from loading or sending anything to another site.
+- **Ink, not stock effects.** The pen strokes on the page come from [`ink.js`](frontend/ink.js), a small broad-nib pen simulation with no animation library. Visitors who ask for reduced motion get the finished drawing at once.
+
 ## Run it locally
 
 Needs Python 3.12+ and an [Anthropic](https://console.anthropic.com/settings/keys) or [OpenAI](https://platform.openai.com/api-keys) API key. Either export it as below, or leave it unset and paste it into the page.
@@ -60,6 +69,13 @@ Run the tests (no API key needed and nothing is spent; both APIs are replaced by
 cd backend
 pytest -q
 ruff check . && ruff format --check .
+```
+
+The browser tests are skipped unless Playwright is installed:
+
+```bash
+pip install playwright==1.66.1 && playwright install chromium
+pytest -q tests/test_browser.py
 ```
 
 ## Configuration
@@ -90,16 +106,20 @@ The public demo runs on [Vercel](https://vercel.com/docs/frameworks/backend/fast
 
 The [`Dockerfile`](Dockerfile) runs the same app in one container, for any container host or local use.
 
-**CI.** [`ci.yml`](.github/workflows/ci.yml) runs lint and tests, checks the Vercel entrypoint imports, and builds the Docker image and smoke-tests it, on every push and pull request.
+**CI.** [`ci.yml`](.github/workflows/ci.yml) runs lint and tests, drives the page in Chromium at desktop and phone sizes, checks the Vercel entrypoint imports, and builds the Docker image and smoke-tests it, on every push and pull request.
 
 ## Project layout
 
 ```
 backend/
   app/            FastAPI app, the answer loop with Claude and OpenAI providers, Pandas query engine, prompts
-  tests/          pytest suite with scripted stand-ins for the Claude and OpenAI APIs
-docs/             ARCHITECTURE.md
-frontend/         static site: index.html, app.js, styles.css (Chart.js, marked, DOMPurify)
+  tests/          pytest suite with scripted stand-ins for the Claude and OpenAI APIs, and browser tests
+docs/             ARCHITECTURE.md, start screen image
+frontend/         static site, no build step
+  app.js          uploads, chat, streamed answers, tables and charts
+  landing.js      portfolio notice and the worked examples (their content is in examples.json)
+  ink.js          the pen: draws strokes with a flat nib
+  fonts/ vendor/  self-hosted fonts and libraries, listed in THIRD_PARTY.txt
 samples/          demo CSV and PDF, plus the script that generates them
 index.py          Vercel entrypoint (exposes the FastAPI app)
 vercel.json       Vercel function settings

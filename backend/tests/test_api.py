@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 
 import pytest
@@ -380,3 +381,19 @@ def test_visitor_key_is_used_for_their_request_and_not_rate_limited(sales_csv):
 def test_server_key_reports_no_key_needed():
     client, _ = make([])
     assert client.get("/api/health").json()["key_required"] is False
+
+
+def test_page_can_only_load_its_own_files():
+    client, _ = make([])
+    policy = client.get("/").headers["content-security-policy"]
+    assert "default-src 'self'" in policy and "http" not in policy
+    page = client.get("/").text
+    assert not re.search(r'<(script|link rel="(stylesheet|preload|icon)")[^>]+https?://', page)
+
+
+def test_text_after_a_tool_call_starts_a_new_paragraph(sales_csv):
+    query = {"metrics": [{"agg": "count"}]}
+    client, _ = make([([text("Checking."), tool_use("query_data", query)], "tool_use"), ([text("Done.")], "end_turn")])
+    out, _ = ask(client, "s.csv", sales_csv, "How many?")
+    assert "".join(e["text"] for e in out if e["type"] == "text").split() == ["Checking.", "Done."]
+    assert "Checking. \n\nDone." in "".join(e["text"] for e in out if e["type"] == "text")

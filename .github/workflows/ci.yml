@@ -26,6 +26,21 @@ jobs:
       - name: Test
         run: pytest -q
 
+  browser:
+    # Drive the real page in Chromium, on desktop and phone sizes, against the scripted Claude fake.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt playwright==1.66.1
+      - run: playwright install --with-deps chromium
+      - run: pytest -q tests/test_browser.py
+
   vercel-entrypoint:
     # Check the Vercel entrypoint imports the app from the repo root.
     runs-on: ubuntu-latest

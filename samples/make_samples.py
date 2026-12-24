@@ -134,7 +134,7 @@ def make_report(df: pd.DataFrame, path: Path) -> None:
         Paragraph("Operations", h2),
         Paragraph(
             "Average delivery time fell from 3.4 days in Q1 to 2.6 days in Q4 after we added a second courier "
-            "partner in Alexandria. Customer ratings averaged 4.4 out of 5 across all channels. Returns stayed "
+            "partner in Alexandria. Customer ratings averaged 4.3 out of 5 across all channels. Returns stayed "
             "below 2% of orders, most of them damaged grinders in transit, which led us to change packaging "
             "suppliers in October.",
             body,
