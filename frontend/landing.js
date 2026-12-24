@@ -27,14 +27,13 @@
     try { if (sessionStorage.getItem(SEEN)) return Promise.resolve(); } catch { /* storage is blocked: show it */ }
     const dialog = $("notice");
     return new Promise((resolve) => {
-      dialog.addEventListener("close", () => {
-        try { sessionStorage.setItem(SEEN, "1"); } catch { /* storage is blocked */ }
-        resolve();
-      }, { once: true });
+      dialog.addEventListener("close", resolve, { once: true });
       $("notice-close").addEventListener("click", () => dialog.close());
       dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
       setTimeout(() => {
         dialog.showModal();
+        // Saved now, not on close: that event fires late enough for a quick reload to miss it.
+        try { sessionStorage.setItem(SEEN, "1"); } catch { /* storage is blocked */ }
         const title = $("notice-title");
         const range = document.createRange();
         range.selectNodeContents(title);
