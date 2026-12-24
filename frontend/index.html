@@ -158,6 +158,7 @@
           <button class="btn primary" id="send" type="submit">Ask</button>
         </form>
         <p class="using" id="using" hidden><span id="using-text"></span> <button class="link" id="key-change" type="button" hidden>Change key</button></p>
+        <button class="link save-chat" id="save-chat" type="button" hidden>Save this chat</button>
       </div>
     </main>
   </div>
@@ -167,11 +168,26 @@
     <p>Brightline Coffee Co. is made up.</p>
   </footer>
 
+  <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
+    <header>
+      <h2 id="viewer-title"></h2>
+      <div class="viewer-actions">
+        <button class="btn quiet" id="viewer-prev" type="button">Previous</button>
+        <button class="btn quiet" id="viewer-next" type="button">Next</button>
+        <button class="btn primary" id="viewer-close" type="button">Close</button>
+      </div>
+    </header>
+    <p id="viewer-note" role="status" aria-live="polite"></p>
+    <div class="viewer-scroll" id="viewer-scroll" tabindex="0" aria-label="Page" role="region">
+      <div class="viewer-paper" id="viewer-paper"><svg class="ink" id="viewer-ink" aria-hidden="true"></svg></div>
+    </div>
+  </dialog>
+
   <dialog id="notice" class="notice" aria-labelledby="notice-title">
     <svg class="ink" id="notice-ink" aria-hidden="true"></svg>
     <h2 id="notice-title">This is a portfolio project</h2>
     <p>I built Quill to show how I make an AI product: reading documents, citing sources and working out figures safely. It isn't a commercial service.</p>
-    <p>The examples on this page work without an account. To ask your own questions, bring an Anthropic or OpenAI API key.</p>
+    <p>Open a sample file to try it without an account. To ask your own questions, bring an Anthropic or OpenAI API key.</p>
     <div class="notice-actions">
       <button class="btn primary" id="notice-close" type="button">Explore the demo</button>
       <a class="btn quiet" href="https://youssefabotaleb20.github.io/Portfolio/" target="_blank" rel="noopener">View my portfolio</a>
@@ -184,6 +200,8 @@
   <script src="vendor/chart.umd.min.js" defer></script>
   <script src="config.js" defer></script>
   <script src="ink.js" defer></script>
+  <script src="viewer.js" defer></script>
+  <script src="export.js" defer></script>
   <script src="landing.js" defer></script>
   <script src="app.js" defer></script>
 </body>

@@ -84,7 +84,7 @@ def create_app(
     X-OpenAI-Key header; it's used for that request only and never stored or
     logged.
     """
-    app = FastAPI(title="Quill: AI Document Assistant", version="1.3.0")
+    app = FastAPI(title="Quill: AI Document Assistant", version="1.4.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
